@@ -13,6 +13,7 @@
     "stale_after_seconds": 3600
   },
   "overlay": {
+    "mode": "window",
     "style": "pill",
     "x": 40,
     "y": 40,

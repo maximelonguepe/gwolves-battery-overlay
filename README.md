@@ -49,7 +49,29 @@ pythonw overlay.pyw
 ```
 
 - **Left-click and drag** to move it (the position is remembered)
-- **Right-click** for style, size, opacity, refresh and quit
+- **Right-click** for style, position, size, opacity, refresh and quit
+
+### Two display modes
+
+| Mode | What it is |
+|---|---|
+| `window` (default) | A floating widget — `pill`, `ring` or `minimal` — placed anywhere, or anchored to a corner. |
+| `tray` | A **real notification-area icon**, which Windows places among the others beside the clock. |
+
+`tray` is not the window moved over the taskbar: it is an icon Windows owns,
+so it scales with the display, follows the overflow setting, and shows the
+level in its tooltip. Switch from the right-click menu, or:
+
+```bash
+pythonw overlay.pyw --mode tray
+```
+
+> **Windows 11 hides new tray icons.** The first time, click the `^` chevron
+> and drag the battery icon onto the taskbar. Windows remembers it after
+> that; there is no API to do it for you.
+
+Anchors for the window mode: `--anchor bottom-right`, `top-left`, and so on,
+or `tray` to sit on the taskbar beside the clock without being a real icon.
 
 ## Tested hardware
 

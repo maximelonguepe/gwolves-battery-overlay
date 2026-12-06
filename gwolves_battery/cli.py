@@ -47,12 +47,22 @@ def build_parser():
                         help="feature report length, report ID included")
 
     ui = parser.add_argument_group("display")
+    ui.add_argument("--mode", choices=("window", "tray"),
+                    help="window: the floating widget; tray: a real "
+                         "notification-area icon beside the clock")
     ui.add_argument("--style", choices=("pill", "ring", "minimal"))
     ui.add_argument("--font-size", type=int, metavar="N")
     ui.add_argument("--font-family", metavar="NAME")
     ui.add_argument("--opacity", type=float, metavar="F", help="0.1 to 1.0")
     ui.add_argument("--position", metavar="X,Y",
-                    help="initial position, e.g. 40,40")
+                    help="exact position, e.g. 40,40; releases any anchor")
+    ui.add_argument("--anchor",
+                    choices=("custom", "top-left", "top-right", "bottom-left",
+                             "bottom-right", "tray"),
+                    help="pin to a screen corner, or to 'tray' which sits on "
+                         "the taskbar just left of the clock")
+    ui.add_argument("--margin", metavar="X,Y",
+                    help="offset from the anchor, e.g. 12,0")
     ui.add_argument("--interval", type=int, metavar="SECONDS",
                     help="polling interval (default 120)")
     return parser
@@ -69,6 +79,8 @@ def apply_overrides(cfg, args):
         device["device_id"] = args.device_id
     if args.feature_length is not None:
         device["feature_report_length"] = args.feature_length
+    if args.mode:
+        overlay["mode"] = args.mode
     if args.style:
         overlay["style"] = args.style
     if args.font_size is not None:
@@ -77,12 +89,22 @@ def apply_overrides(cfg, args):
         overlay["font_family"] = args.font_family
     if args.opacity is not None:
         overlay["opacity"] = args.opacity
+    if args.anchor:
+        overlay["anchor"] = args.anchor
     if args.position:
         try:
             x, y = (int(v) for v in args.position.split(",", 1))
             overlay["x"], overlay["y"] = x, y
         except ValueError:
             raise SystemExit("--position expects X,Y (e.g. 40,40)")
+        if not args.anchor:
+            overlay["anchor"] = "custom"
+    if args.margin:
+        try:
+            mx, my = (int(v) for v in args.margin.split(",", 1))
+            overlay["margin_x"], overlay["margin_y"] = mx, my
+        except ValueError:
+            raise SystemExit("--margin expects X,Y (e.g. 12,0)")
     if args.interval is not None:
         polling["interval_seconds"] = args.interval
     return cfg

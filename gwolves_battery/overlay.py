@@ -6,6 +6,8 @@ import tkinter as tk
 import tkinter.font as tkfont
 
 from . import config as cfgmod
+from . import desktop
+from . import trayicon
 from .protocol import find_device, read_battery
 
 # Key colour Windows renders fully transparent.
@@ -23,6 +25,7 @@ class Overlay(object):
         self.cfg = cfg
         self.config_path = config_path
         self.state = {"percent": None, "charging": False, "last_ok": 0}
+        self._placed = None
         self._lock = threading.Lock()
         self._wake = threading.Event()
 
@@ -35,7 +38,6 @@ class Overlay(object):
         self.root.attributes("-transparentcolor", TRANSPARENT_KEY)
         self.root.attributes("-alpha", self._clamp_opacity(overlay["opacity"]))
         self.root.configure(bg=TRANSPARENT_KEY)
-        self.root.geometry("+%d+%d" % (int(overlay["x"]), int(overlay["y"])))
 
         self.canvas = tk.Canvas(self.root, bg=TRANSPARENT_KEY,
                                 highlightthickness=0, bd=0)
@@ -44,7 +46,14 @@ class Overlay(object):
         self.canvas.bind("<B1-Motion>", self._drag_move)
         self.canvas.bind("<Button-3>", self._popup)
 
+        self._log("config %s -> anchor=%s style=%s size=%s x=%s y=%s"
+                  % (config_path, overlay.get("anchor"),
+                     overlay.get("style"), overlay.get("font_size"),
+                     overlay.get("x"), overlay.get("y")))
+        self._tray = None
         self._build_menu()
+        if self._mode() == "tray":
+            self._start_tray()
         threading.Thread(target=self._poll_loop, daemon=True).start()
         self._draw()
         self._tick()
@@ -61,6 +70,100 @@ class Overlay(object):
     def _persist(self):
         if self.config_path is not False:
             cfgmod.save(self.cfg, self.config_path)
+
+    def _mode(self):
+        return self.cfg["overlay"].get("mode", "window")
+
+    def _start_tray(self):
+        """Hand the display over to a real notification-area icon."""
+        try:
+            self._tray = trayicon.TrayIcon()
+        except Exception as exc:
+            self._log("tray icon unavailable: %s" % exc)
+            self.cfg["overlay"]["mode"] = "window"
+            self._tray = None
+            return
+        self._tray.set_menu([
+            ("Refresh now", self._wake.set),
+            None,
+            ("Show as a window", lambda: self._set_mode("window")),
+            None,
+            ("Quit", self.root.destroy),
+        ])
+        self.root.withdraw()
+        self._pump_tray()
+
+    def _stop_tray(self):
+        if self._tray is not None:
+            self._tray.close()
+            self._tray = None
+
+    def _pump_tray(self):
+        """Drive the icon's message queue from the Tk loop.
+
+        Running it here instead of on a thread keeps menu commands on the
+        UI thread, so they can touch Tk without any hand-off.
+        """
+        if self._tray is None:
+            return
+        try:
+            self._tray.pump()
+        except Exception as exc:
+            self._log("tray pump failed: %s" % exc)
+        self.root.after(50, self._pump_tray)
+
+    def _set_mode(self, mode):
+        if mode == self._mode():
+            return
+        self.cfg["overlay"]["mode"] = mode
+        self._persist()
+        if mode == "tray":
+            self._start_tray()
+        else:
+            self._stop_tray()
+            self.root.deiconify()
+            self._placed = None
+        self._draw()
+
+    def _update_tray(self, pct, charging):
+        colors = self._colors()
+        text = "--" if pct is None else str(pct)
+        colour = cfgmod.status_color(pct, charging, colors)
+        if pct is None:
+            tooltip = "Mouse battery: unavailable"
+        else:
+            tooltip = "Mouse battery: %d%%" % pct
+            if charging:
+                tooltip += " - charging"
+        self._tray.update(text, colour, tooltip)
+
+    def _apply_position(self):
+        """Place the window, by anchor when one is set, else by x/y.
+
+        Called after every redraw because the widget changes width with the
+        level and the style, and an anchored corner has to stay put while
+        the size moves.
+        """
+        overlay = self.cfg["overlay"]
+        anchor = overlay.get("anchor", "custom")
+        width = self.canvas.winfo_reqwidth()
+        height = self.canvas.winfo_reqheight()
+        pos = None
+        if anchor and anchor != "custom":
+            try:
+                pos = desktop.anchor_position(
+                    anchor, width, height,
+                    int(overlay.get("margin_x", 12)),
+                    int(overlay.get("margin_y", 0)),
+                    self.root.winfo_screenwidth(),
+                    self.root.winfo_screenheight())
+            except Exception:
+                pos = None
+        if pos is None:
+            pos = (int(overlay["x"]), int(overlay["y"]))
+        if pos != self._placed:
+            self.root.geometry("+%d+%d" % pos)
+            self._placed = pos
 
     def _colors(self):
         return self.cfg["colors"]
@@ -86,6 +189,17 @@ class Overlay(object):
                 label=label, command=lambda v=key: self._set("style", v))
         self.menu.add_cascade(label="Style", menu=style_menu)
 
+        pos_menu = tk.Menu(self.menu, tearoff=0)
+        for key, label in (("tray", "Beside the clock"),
+                           ("bottom-right", "Bottom right"),
+                           ("bottom-left", "Bottom left"),
+                           ("top-right", "Top right"),
+                           ("top-left", "Top left"),
+                           ("custom", "Free (drag it)")):
+            pos_menu.add_command(
+                label=label, command=lambda v=key: self._set_anchor(v))
+        self.menu.add_cascade(label="Position", menu=pos_menu)
+
         size_menu = tk.Menu(self.menu, tearoff=0)
         for size in (14, 16, 20, 26, 34, 44):
             size_menu.add_command(
@@ -100,6 +214,9 @@ class Overlay(object):
                 command=lambda v=value: self._set_opacity(v))
         self.menu.add_cascade(label="Opacity", menu=alpha_menu)
 
+        self.menu.add_separator()
+        self.menu.add_command(label="Show as a taskbar icon",
+                              command=lambda: self._set_mode("tray"))
         self.menu.add_separator()
         self.menu.add_command(label="Quit", command=self.root.destroy)
 
@@ -117,11 +234,22 @@ class Overlay(object):
         x = event.x_root - self._off[0]
         y = event.y_root - self._off[1]
         self.root.geometry("+%d+%d" % (x, y))
-        self.cfg["overlay"]["x"], self.cfg["overlay"]["y"] = x, y
+        overlay = self.cfg["overlay"]
+        overlay["x"], overlay["y"] = x, y
+        # Dragging is an explicit choice of position, so it releases any
+        # anchor rather than fighting it on the next redraw.
+        overlay["anchor"] = "custom"
+        self._placed = (x, y)
         self._persist()
 
     def _set(self, key, value):
         self.cfg["overlay"][key] = value
+        self._persist()
+        self._draw()
+
+    def _set_anchor(self, anchor):
+        self.cfg["overlay"]["anchor"] = anchor
+        self._placed = None          # force a reposition on the next draw
         self._persist()
         self._draw()
 
@@ -239,10 +367,14 @@ class Overlay(object):
         with self._lock:
             pct = self.state["percent"]
             charging = self.state["charging"]
+        if self._mode() == "tray" and self._tray is not None:
+            self._update_tray(pct, charging)
+            return
         self.canvas.delete("all")
         style = self.cfg["overlay"].get("style", "pill")
         {"ring": self._draw_ring,
          "minimal": self._draw_minimal}.get(style, self._draw_pill)(pct, charging)
+        self._apply_position()
 
     def _draw_pill(self, pct, charging):
         colors = self._colors()

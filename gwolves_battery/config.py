@@ -37,7 +37,18 @@ DEFAULTS = {
         "stale_after_seconds": 3600,
     },
     "overlay": {
+        # "window" draws the floating widget below; "tray" hands the
+        # display to a real notification-area icon that Windows places
+        # among the others, next to the clock.
+        "mode": "window",         # window | tray
         "style": "pill",          # pill | ring | minimal
+        # "custom" uses x/y below. The corners follow the work area, so they
+        # stay clear of the taskbar. "tray" sits on the taskbar just left of
+        # the clock, which is the discreet spot most people want.
+        # custom | top-left | top-right | bottom-left | bottom-right | tray
+        "anchor": "custom",
+        "margin_x": 12,
+        "margin_y": 0,
         "x": 40,
         "y": 40,
         "font_family": "Segoe UI",
