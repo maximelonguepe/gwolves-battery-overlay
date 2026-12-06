@@ -154,13 +154,26 @@ def _hex_to_bgr(colour):
     return b, g, r
 
 
-def make_icon(text, colour, width, height):
-    """Rasterise `text` in `colour` into an HICON with a real alpha channel.
+def render_bgra(text, level_colour, width, height, ink="#ffffff",
+                ratio=None):
+    """Draw the icon and return its raw BGRA pixels, top-down.
 
-    GDI has no alpha-aware text output, so the text is drawn in white on
-    black and the resulting brightness becomes the alpha of a solid-colour
-    pixel. Anti-aliased edges then blend with whatever is behind the icon.
+    Split out from `make_icon` so the result can be inspected as an image
+    instead of being judged at 16 pixels in a taskbar.
+
+    Layout: the reading fills the upper area in the taskbar's own ink
+    colour, so it reads like a system icon, and a level bar runs along the
+    bottom in the state colour. Colour carries the state, which is the one
+    channel that still works at this size -- a charging bolt would be a
+    handful of pixels.
     """
+    bar_h = max(2, int(round(height / 6.0)))
+    gap = 1 if height <= 16 else 2
+    text_h = height - bar_h - gap
+    # Three digits need every pixel of width; one or two can afford a margin
+    # so they do not touch the edges.
+    margin = 1 if len(text) <= 2 else 0
+
     screen_dc = user32.GetDC(None)
     dc = gdi32.CreateCompatibleDC(screen_dc)
 
@@ -176,53 +189,103 @@ def make_icon(text, colour, width, height):
     bitmap = gdi32.CreateDIBSection(dc, C.byref(header), DIB_RGB_COLORS,
                                     C.byref(bits), None, 0)
     old_bitmap = gdi32.SelectObject(dc, bitmap)
-
     pixels = C.cast(bits, C.POINTER(C.c_ubyte * (width * height * 4))).contents
     C.memset(pixels, 0, width * height * 4)
 
-    # Shrink the text until it fits, so "100" stays inside a 16px icon.
-    best = None
-    for point in range(height, 5, -1):
+    # Shrink until it fits the text band, so "100" stays inside a 16px icon.
+    chosen = None
+    for point in range(text_h + 2, 4, -1):
         font = gdi32.CreateFontW(-point, 0, 0, 0, FW_BOLD, 0, 0, 0,
                                  DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY,
                                  0, "Segoe UI")
-        old_font = gdi32.SelectObject(dc, font)
+        previous = gdi32.SelectObject(dc, font)
         size = wintypes.SIZE()
         gdi32.GetTextExtentPoint32W(dc, text, len(text), C.byref(size))
-        if size.cx <= width and size.cy <= height:
-            best = (font, old_font)
+        if size.cx <= width - margin * 2 and size.cy <= text_h + 2:
+            chosen = (font, previous)
             break
-        gdi32.SelectObject(dc, old_font)
+        gdi32.SelectObject(dc, previous)
         gdi32.DeleteObject(font)
-    if best is None:
-        font = gdi32.CreateFontW(-6, 0, 0, 0, FW_BOLD, 0, 0, 0,
+    if chosen is None:
+        font = gdi32.CreateFontW(-5, 0, 0, 0, FW_BOLD, 0, 0, 0,
                                  DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY,
                                  0, "Segoe UI")
-        best = (font, gdi32.SelectObject(dc, font))
+        chosen = (font, gdi32.SelectObject(dc, font))
 
     gdi32.SetBkMode(dc, TRANSPARENT)
     gdi32.SetTextColor(dc, 0x00FFFFFF)
-    rect = wintypes.RECT(0, 0, width, height)
+    rect = wintypes.RECT(margin, 0, width - margin, text_h)
     user32.DrawTextW(dc, text, len(text), C.byref(rect),
                      DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP)
 
-    blue, green, red = _hex_to_bgr(colour)
+    # GDI cannot write alpha, so the grey it produced becomes the coverage.
+    ink_b, ink_g, ink_r = _hex_to_bgr(ink)
     for i in range(0, width * height * 4, 4):
-        alpha = pixels[i]            # white text: any channel is the coverage
+        alpha = pixels[i]
         if alpha:
-            pixels[i] = blue
-            pixels[i + 1] = green
-            pixels[i + 2] = red
+            pixels[i] = ink_b
+            pixels[i + 1] = ink_g
+            pixels[i + 2] = ink_r
             pixels[i + 3] = alpha
 
-    gdi32.SelectObject(dc, best[1])
-    gdi32.DeleteObject(best[0])
+    out = bytearray(bytes(pixels))
+
+    gdi32.SelectObject(dc, chosen[1])
+    gdi32.DeleteObject(chosen[0])
+    gdi32.SelectObject(dc, old_bitmap)
+    gdi32.DeleteObject(bitmap)
+    gdi32.DeleteDC(dc)
+    user32.ReleaseDC(None, screen_dc)
+
+    _draw_bar(out, width, height, bar_h, level_colour, ink, ratio)
+    return bytes(out)
+
+
+def _put(buf, width, x, y, b, g, r, a):
+    i = (y * width + x) * 4
+    buf[i], buf[i + 1], buf[i + 2], buf[i + 3] = b, g, r, a
+
+
+def _draw_bar(buf, width, height, bar_h, level_colour, ink, ratio):
+    """Level bar along the bottom: a dim track, filled to `ratio`."""
+    top = height - bar_h
+    inset = 1
+    span = width - inset * 2
+    track_b, track_g, track_r = _hex_to_bgr(ink)
+    fill_b, fill_g, fill_r = _hex_to_bgr(level_colour)
+    filled = (-1 if ratio is None
+              else inset + int(round(span * max(0.0, min(1.0, ratio)))) - 1)
+    for y in range(top, height):
+        for x in range(inset, width - inset):
+            if ratio is not None and x <= filled:
+                _put(buf, width, x, y, fill_b, fill_g, fill_r, 255)
+            else:
+                # Keep the empty part visible but quiet.
+                _put(buf, width, x, y, track_b, track_g, track_r, 50)
+
+
+def make_icon(text, level_colour, width, height, ink="#ffffff", ratio=None):
+    """Build an HICON with a real alpha channel."""
+    data = render_bgra(text, level_colour, width, height, ink, ratio)
+
+    screen_dc = user32.GetDC(None)
+    dc = gdi32.CreateCompatibleDC(screen_dc)
+    header = BITMAPINFOHEADER()
+    header.biSize = C.sizeof(BITMAPINFOHEADER)
+    header.biWidth = width
+    header.biHeight = -height
+    header.biPlanes = 1
+    header.biBitCount = 32
+    header.biCompression = BI_RGB
+    bits = C.c_void_p()
+    bitmap = gdi32.CreateDIBSection(dc, C.byref(header), DIB_RGB_COLORS,
+                                    C.byref(bits), None, 0)
+    C.memmove(bits, data, len(data))
 
     mask = gdi32.CreateBitmap(width, height, 1, 1, None)
     info = ICONINFO(True, 0, 0, mask, bitmap)
     icon = user32.CreateIconIndirect(C.byref(info))
 
-    gdi32.SelectObject(dc, old_bitmap)
     gdi32.DeleteObject(bitmap)
     gdi32.DeleteObject(mask)
     gdi32.DeleteDC(dc)
@@ -339,15 +402,15 @@ class TrayIcon(object):
             shell32.Shell_NotifyIconW(NIM_SETVERSION, C.byref(data))
         return bool(ok)
 
-    def update(self, text, colour, tooltip):
+    def update(self, text, colour, tooltip, ink="#ffffff", ratio=None):
         """Redraw the icon. Cheap to call: identical state is skipped."""
-        state = (text, colour, tooltip)
+        state = (text, colour, tooltip, ink, ratio)
         if state == self._last and self._added:
             return
         self._last = state
         self._tooltip = tooltip
         width, height = small_icon_size()
-        icon = make_icon(text, colour, width, height)
+        icon = make_icon(text, colour, width, height, ink, ratio)
         old = self._icon
         self._icon = icon
         self._push(NIM_MODIFY if self._added else NIM_ADD)

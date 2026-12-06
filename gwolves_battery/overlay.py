@@ -129,13 +129,18 @@ class Overlay(object):
         colors = self._colors()
         text = "--" if pct is None else str(pct)
         colour = cfgmod.status_color(pct, charging, colors)
+        # White digits vanish on a light taskbar, so the ink follows the
+        # system theme rather than being fixed.
+        ink = (colors["outline"] if desktop.taskbar_is_light()
+               else colors["text"])
+        ratio = None if pct is None else pct / 100.0
         if pct is None:
             tooltip = "Mouse battery: unavailable"
         else:
             tooltip = "Mouse battery: %d%%" % pct
             if charging:
                 tooltip += " - charging"
-        self._tray.update(text, colour, tooltip)
+        self._tray.update(text, colour, tooltip, ink, ratio)
 
     def _apply_position(self):
         """Place the window, by anchor when one is set, else by x/y.

@@ -130,3 +130,24 @@ def _beside_clock(width, height, margin_x, margin_y,
     x = edge - width - margin_x
     y = bar_top + ((bar_bottom - bar_top) - height) // 2 + margin_y
     return int(max(bar_left, x)), int(y)
+
+
+def taskbar_is_light():
+    """True when the taskbar uses the light theme.
+
+    Decides the ink of a tray icon: white text is invisible on a light
+    taskbar, and black text on a dark one. Defaults to dark, the Windows 11
+    default, when the value cannot be read.
+    """
+    try:
+        import winreg
+        key = winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+        try:
+            value, _ = winreg.QueryValueEx(key, "SystemUsesLightTheme")
+            return bool(value)
+        finally:
+            winreg.CloseKey(key)
+    except Exception:
+        return False
